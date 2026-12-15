@@ -8,6 +8,7 @@ import {
   resetApplicationData
 } from "./one-time-fresh-start.js";
 import { migrateOrderReports } from "./one-time-order-reports.js";
+import { ensureWhatsAppSchema } from "../../server/whatsapp/store.js";
 
 type SqlClient = (strings: TemplateStringsArray, ...values: any[]) => Promise<any[]>;
 
@@ -161,6 +162,8 @@ export async function ensureDbSchema(sql: SqlClient) {
   await sql`ALTER TABLE ordenes_servicio ADD COLUMN IF NOT EXISTS cliente_id TEXT REFERENCES clientes(id) ON DELETE RESTRICT`;
   await sql`ALTER TABLE ordenes_servicio ADD COLUMN IF NOT EXISTS sucursal_id TEXT`;
   await sql`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS cliente_id TEXT REFERENCES clientes(id) ON DELETE RESTRICT`;
+
+  await ensureWhatsAppSchema(sql);
 
   await sql`CREATE INDEX IF NOT EXISTS idx_sucursales_tenant ON sucursales (cliente_id, id)`;
   await sql`CREATE INDEX IF NOT EXISTS idx_assets_tenant_search ON assets (cliente_id, sucursal_id, uuid_sync)`;

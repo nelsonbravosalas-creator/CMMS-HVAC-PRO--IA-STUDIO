@@ -708,7 +708,13 @@ async function startServer() {
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
   app.use(securityHeaders);
-  app.use(express.json({ limit: '10mb' }));
+  // rawBody: el webhook de WhatsApp valida la firma HMAC sobre los bytes exactos.
+  app.use(express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      if (req.url?.startsWith('/api/whatsapp')) req.rawBody = Buffer.from(buf);
+    }
+  }));
   app.use(express.urlencoded({ limit: '2mb', extended: true }));
   app.use((req, res, next) => {
     if (req.url.startsWith('/api')) {
@@ -718,6 +724,16 @@ async function startServer() {
   });
 
   // API ROUTES //
+  // Webhook de WhatsApp: se registra antes del comodín /api/:table (que exige sesión).
+  app.all("/api/whatsapp/contacts", (req, res) => {
+    req.query = { ...req.query, handler: 'whatsapp-contacts' };
+    return communicationsHandler(req, res);
+  });
+  app.all("/api/whatsapp", (req, res) => {
+    req.query = { ...req.query, handler: 'whatsapp' };
+    return communicationsHandler(req, res);
+  });
+
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
   });

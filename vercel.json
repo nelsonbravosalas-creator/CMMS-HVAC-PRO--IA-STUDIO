@@ -1,6 +1,9 @@
 {
   "version": 2,
   "buildCommand": "npm run vercel-build",
+  "functions": {
+    "api/communications.ts": { "maxDuration": 60 }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -63,6 +66,8 @@
     { "source": "/api/logout", "destination": "/api/auth.ts?action=logout" },
     { "source": "/api/health", "destination": "/api/auth.ts?action=health" },
     { "source": "/api/export", "destination": "/api/communications.ts?handler=export" },
+    { "source": "/api/whatsapp/contacts", "destination": "/api/communications.ts?handler=whatsapp-contacts" },
+    { "source": "/api/whatsapp", "destination": "/api/communications.ts?handler=whatsapp" },
     { "source": "/api/import-data", "destination": "/api/admin.ts?handler=import-data" },
     { "source": "/api/init-db", "destination": "/api/admin.ts?handler=init-db" },
     { "source": "/api/admin/fresh-start", "destination": "/api/admin.ts?handler=init-db&action=fresh-start" },

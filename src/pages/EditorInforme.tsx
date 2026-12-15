@@ -35,12 +35,15 @@ import {
   Settings,
   ScanLine,
   Users,
-  Maximize
+  Maximize,
+  Ruler
 } from "lucide-react";
 import { APIProvider, Map, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import { Link, useRoute, useLocation } from "wouter";
 import { AssetSearchModal } from "../components/modals/AssetSearchModal";
 import { FullscreenSignatureModal } from "../components/modals/FullscreenSignatureModal";
+import ImageAnnotationEditor from "../components/ImageAnnotationEditor";
+import type { ImageAnnotations } from "../lib/imageAnnotations";
 import { INFORMES_MOCK } from "../data/reports";
 import { EQUIPOS_DATA } from "../data/assets";
 import { SUCURSALES, ALMACEN_LABELS } from "../data/branches";
@@ -569,12 +572,26 @@ export default function EditorInforme() {
                   <div key={i} className="flex flex-col gap-2">
                     <div className="aspect-square bg-slate-50 border border-slate-100 rounded-3xl overflow-hidden relative group">
                        <img src={img.src} alt={`Evidencia ${i}`} className="w-full h-full object-cover transition-transform group-hover:scale-105" />
+                       {img.anotaciones && (
+                         <span className="absolute left-2 top-2 rounded-full bg-blue-600 px-2 py-0.5 text-[9px] font-black uppercase text-white">Cotas</span>
+                       )}
                        {!isReadOnly && (
                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
                             <button onClick={() => setGaleria(galeria.filter((_, idx) => idx !== i))} className="p-2 bg-red-500 text-white rounded-xl"><Trash2 className="w-4 h-4" /></button>
                          </div>
                        )}
                     </div>
+                    {(!isReadOnly || img.anotaciones) && (
+                      <button
+                        type="button"
+                        aria-label={isReadOnly ? 'Ver anotaciones' : 'Anotar / cotas'}
+                        title={isReadOnly ? 'Ver anotaciones' : 'Anotar / cotas'}
+                        onClick={() => setAnnotatingIdx(i)}
+                        className="flex min-h-9 items-center justify-center gap-1 rounded-xl bg-blue-50 px-3 text-[10px] font-black uppercase text-blue-600"
+                      >
+                        <Ruler className="h-3 w-3" /> {isReadOnly ? 'Ver cotas' : 'Anotar / cotas'}
+                      </button>
+                    )}
                     {!isReadOnly ? (
                       <input 
                         type="text" 
@@ -696,7 +713,10 @@ export default function EditorInforme() {
 
   const [checklist, setChecklist] = useState<ChecklistEvidence>({});
   const [observaciones, setObservaciones] = useState("");
-  const [galeria, setGaleria] = useState<{src: string, desc: string}[]>([]);
+  const [galeria, setGaleria] = useState<{src: string; desc: string; srcOriginal?: string; anotaciones?: ImageAnnotations}[]>([]);
+  const [annotatingIdx, setAnnotatingIdx] = useState<number | null>(null);
+  // Informe creado por el canal WhatsApp: se muestra el origen y si espera revisión.
+  const [whatsappOrigin, setWhatsappOrigin] = useState<{ requiereRevision?: boolean; cerradoEnChatAt?: string | null } | null>(null);
 
   // Los informes se crean desde su orden padre. No se admite un borrador
   // huérfano aunque se escriba manualmente la URL.
@@ -747,6 +767,7 @@ export default function EditorInforme() {
         if (dbReport.data.checklist) setChecklist(dbReport.data.checklist);
         if (dbReport.data.observaciones) setObservaciones(dbReport.data.observaciones);
         if (dbReport.data.galeria) setGaleria(dbReport.data.galeria);
+        setWhatsappOrigin(dbReport.data.origen === 'whatsapp' ? (dbReport.data.whatsapp || {}) : null);
         if (dbReport.data.firmas?.tecnico) setSavedTechnicianSignature(dbReport.data.firmas.tecnico);
         if (dbReport.data.estado) {
           const reportState = ['finalizado', 'firmado', 'bloqueado'].includes(dbReport.data.estado) ? 'finalizado' : 'borrador';
@@ -835,6 +856,14 @@ export default function EditorInforme() {
         firmas: {
           tecnico: getTechnicianSignature() || existing?.data?.firmas?.tecnico || ''
         },
+        // Se conserva la trazabilidad del canal WhatsApp; al finalizar deja de requerir revisión.
+        ...(existing?.data?.origen ? { origen: existing.data.origen } : {}),
+        ...(existing?.data?.whatsapp ? {
+          whatsapp: {
+            ...existing.data.whatsapp,
+            requiereRevision: finalStatus === 'finalizado' ? false : existing.data.whatsapp.requiereRevision
+          }
+        } : {}),
         fechaSincronizacionLocal: new Date().toISOString()
       }
     };
@@ -2279,6 +2308,16 @@ export default function EditorInforme() {
                    }`}>
                     {status === 'offline_draft' ? 'Borrador Local' : status}
                   </span>
+                  {whatsappOrigin && (
+                    <span
+                      className={`w-max text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                        whatsappOrigin.requiereRevision && status !== 'finalizado' ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'
+                      }`}
+                      title={whatsappOrigin.cerradoEnChatAt ? `Cerrado en el chat: ${new Date(whatsappOrigin.cerradoEnChatAt).toLocaleString('es-CL')}` : 'Captura en curso por WhatsApp'}
+                    >
+                      Origen WhatsApp{whatsappOrigin.requiereRevision && status !== 'finalizado' ? ' · pendiente de revisión' : ''}
+                    </span>
+                  )}
                </div>
                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest truncate mt-0.5">{machineData.tag || 'SIN TAG'} - {machineData.marca || 'GENERICO'}</p>
             </div>
@@ -2439,6 +2478,22 @@ export default function EditorInforme() {
           fixedSucursalId={parentOrder?.sucursal_id}
        />
        {showAssetConfig && <CreateAssetModal onClose={() => setShowAssetConfig(false)} />}
+       {annotatingIdx !== null && galeria[annotatingIdx] && (
+         <ImageAnnotationEditor
+           open
+           src={galeria[annotatingIdx].srcOriginal || galeria[annotatingIdx].src}
+           initial={galeria[annotatingIdx].anotaciones}
+           readOnly={isReadOnly}
+           onCancel={() => setAnnotatingIdx(null)}
+           onSave={({ flattenedSrc, annotations }) => {
+             const target = annotatingIdx;
+             setGaleria(prev => prev.map((item, idx) => idx === target
+               ? { ...item, srcOriginal: item.srcOriginal || item.src, src: flattenedSrc, anotaciones: annotations }
+               : item));
+             setAnnotatingIdx(null);
+           }}
+         />
+       )}
        <FullscreenSignatureModal
           isOpen={showFullscreenSignature}
           onClose={() => setShowFullscreenSignature(false)}
