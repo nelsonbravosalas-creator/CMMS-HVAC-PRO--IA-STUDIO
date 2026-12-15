@@ -467,3 +467,14 @@ con nombre sugerido y único, mover una a `c1/Obra 003/ITO 0001/R00`, las fotos 
 - La persistencia no se pudo comprobar como concedida: Chromium sin interfaz la niega. Probar en un teléfono con la
   aplicación instalada.
 - Privacidad: quien abra las herramientas de desarrollo del navegador podría ver fotos de otro usuario del mismo equipo.
+
+### 13.10 Avance: prototipo del editor (fase E0, 2026-12-15)
+
+`docs/PROTOTIPO_EDITOR_IMAGENES.html`, publicado en https://claude.ai/artifact/A66NhWhi7uSDNCPNxKUT4N. Página única,
+sin bibliotecas, con la geometría de la sección 5 (flecha estilo WhatsApp, nube con `sweep-flag = 1`, cota con medidas
+proporcionales, patrones de línea), figuras en coordenadas de la imagen original, recorte y rotación no destructivos,
+texto en campo fijo bajo la barra superior, deshacer y rehacer, y «Guardar copia» con nombre y carpeta sugeridos.
+Revisión de errores compartida con Gemini: `docs/REVISION_GEMINI_PROTOTIPO_EDITOR.md`.
+
+Diferencia con el plan: el prototipo usa canvas propio en vez de Konva, para probar la geometría y los gestos sin
+instalar nada. La versión de la aplicación (E1) usará Konva, como dice la sección 3.2.
