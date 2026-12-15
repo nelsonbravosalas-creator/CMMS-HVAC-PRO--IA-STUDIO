@@ -338,3 +338,19 @@ interface ImageAnnotations {
 | 10 | Con detalle pendiente, un botón de estado se guardaba como hallazgo | Baja | El nuevo estado reemplaza al anterior |
 | 11 | Reacciones generaban respuestas innecesarias | Baja | Se ignoran sin responder |
 | 12 | LWW con la app | Baja | Ya documentado como R-8 |
+
+### 13.3 QA del código — editor de cotas (revisor independiente, modelo Haiku, con prueba real en Chromium)
+
+| # | Hallazgo | Severidad | Resolución |
+|---|---|---|---|
+| 1 | Multitouch: un segundo dedo alteraba la cota en curso | Media | Se sigue un solo puntero (`pointerId`); verificado en navegador |
+| 2 | Guardar con un formulario de cota abierto descartaba la cota sin aviso | Media | Guardar deshabilitado mientras hay una cota pendiente |
+| 3 | "1.200" al calibrar se leía como 1,2 (escala 1000 veces errónea) | Media | `parseRealLength`: se rechaza el separador de miles ambiguo |
+| 4 | Cerrar (X o Escape) descartaba cambios sin preguntar | Media | Confirmación "Descartar / Seguir editando" |
+| 5 | Re-render completo en cada movimiento | Media | El buffer del canvas solo se redimensiona si cambia el tamaño |
+| 6 | Canvas sin tope de altura fuera del layout de la app | Baja | Contenedor con `overflow-hidden` y canvas absoluto |
+| 7 | PNG con transparencia quedaba negro al exportar a JPEG | Baja | Fondo blanco antes de dibujar |
+| 8 | Comentario de 1 MiB | Baja | Correcto: es el límite del push `/api/sync`, no el de `express.json` |
+| 9 | Foco al abrir el diálogo | Baja | El diálogo recibe el foco al abrirse |
+
+Verificación en navegador (Playwright + Chromium, componente real): 47 comprobaciones pasan, entre ellas coordenadas exactas con DPR 1 y 2, escala calibrada, exportación a 1600 px, original intacto, re-edición sin duplicar, redimensionado de ventana, solo lectura, Guardar deshabilitado con una cota pendiente, confirmación al cerrar y rechazo de "1.200". Prueba multitouch: la cota queda de (100,100) a (300,311), como corresponde.

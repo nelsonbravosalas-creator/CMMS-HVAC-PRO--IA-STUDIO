@@ -78,3 +78,16 @@ test('createShapeId genera ids únicos', () => {
   const ids = new Set(Array.from({ length: 100 }, createShapeId));
   assert.equal(ids.size, 100);
 });
+
+test('parseRealLength: decimales con coma o punto y rechazo de separador de miles ambiguo', async () => {
+  const { parseRealLength } = await import('../src/lib/imageAnnotations.ts');
+  assert.deepEqual(parseRealLength('60'), { ok: true, value: 60 });
+  assert.deepEqual(parseRealLength('1,25'), { ok: true, value: 1.25 });
+  assert.deepEqual(parseRealLength(' 0.8 '), { ok: true, value: 0.8 });
+  assert.equal(parseRealLength('1.200').ok, false);
+  assert.equal(parseRealLength('1,200').ok, false);
+  assert.deepEqual(parseRealLength('1200'), { ok: true, value: 1200 });
+  assert.equal(parseRealLength('0').ok, false);
+  assert.equal(parseRealLength('abc').ok, false);
+  assert.equal(parseRealLength('1.2.3').ok, false);
+});

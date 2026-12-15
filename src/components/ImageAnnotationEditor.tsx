@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import {
   type AnnotationScale, type AnnotationShape, type ImageAnnotations, type ScaleUnit,
-  computeScale, containRect, createShapeId, distancePx, formatDimension, imageToScreen, screenToImage
+  computeScale, containRect, createShapeId, distancePx, formatDimension, imageToScreen, parseRealLength, screenToImage
 } from '../lib/imageAnnotations';
 
 interface Props {
@@ -127,6 +127,9 @@ function drawShape(ctx: CanvasRenderingContext2D, s: AnnotationShape, scale?: An
 export default function ImageAnnotationEditor({ open, src, initial, readOnly = false, onCancel, onSave }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Puntero que dibuja la forma en curso: un segundo dedo no la altera.
+  const activePointerRef = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
@@ -145,8 +148,14 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const current = hist[idx];
+  const dirty = idx !== 0 || pending !== null || draft !== null;
+  const requestClose = () => {
+    if (!readOnly && dirty) setConfirmDiscard(true);
+    else onCancel();
+  };
 
   // Cargar imagen y estado inicial al abrir.
   useEffect(() => {
@@ -157,6 +166,8 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
     setPending(null);
     setDraft(null);
     setSaveError('');
+    setConfirmDiscard(false);
+    activePointerRef.current = null;
     setHist([{ shapes: initial?.shapes ? [...initial.shapes] : [], scale: initial?.scale }]);
     setIdx(0);
     setTool('dimension');
@@ -169,6 +180,8 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
     };
     img.onerror = () => { if (!cancelled) setLoadError(true); };
     img.src = src;
+    // Foco en el diálogo para teclado y lectores de pantalla.
+    requestAnimationFrame(() => dialogRef.current?.focus());
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, src]);
@@ -195,8 +208,11 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
     const img = imgRef.current;
     if (!open || !canvas || !img || !imgSize || box.w === 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(box.w * dpr);
-    canvas.height = Math.round(box.h * dpr);
+    const targetW = Math.round(box.w * dpr);
+    const targetH = Math.round(box.h * dpr);
+    // Reasignar el tamaño reinicia el buffer: solo cuando cambia.
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -232,7 +248,7 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (readOnly || !imgSize || pending) return;
+    if (readOnly || !imgSize || pending || draft || activePointerRef.current !== null) return;
     e.preventDefault();
     const p = pointFromEvent(e);
     if (tool === 'text') {
@@ -240,6 +256,7 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
       setPending({ kind: 'text', x: p.x, y: p.y });
       return;
     }
+    activePointerRef.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     const stroke = strokeFor(THICKNESS[thickIdx].mult);
     const type = tool === 'calibrate' ? 'dimension' : tool;
@@ -247,12 +264,14 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!draft || draft.type === 'text' || !imgSize) return;
+    if (!draft || draft.type === 'text' || !imgSize || e.pointerId !== activePointerRef.current) return;
     const p = pointFromEvent(e);
     setDraft({ ...draft, x2: p.x, y2: p.y });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerId !== activePointerRef.current) return;
+    activePointerRef.current = null;
     if (!draft || draft.type === 'text') return;
     const d = draft;
     setDraft(null);
@@ -273,9 +292,13 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
   const confirmPending = () => {
     if (!pending) return;
     if (pending.kind === 'calibrate') {
+      const parsed = parseRealLength(realLen);
+      if ('error' in parsed) {
+        setFormError(parsed.error);
+        return;
+      }
       try {
-        const n = Number(realLen.replace(',', '.'));
-        const scale = computeScale(distancePx(pending.shape), n, unit);
+        const scale = computeScale(distancePx(pending.shape), parsed.value, unit);
         commit({ shapes: [...current.shapes, pending.shape], scale });
         setPending(null);
       } catch {
@@ -317,6 +340,9 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
       canvas.height = Math.round(imgSize.h * k);
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('canvas');
+      // JPEG no tiene transparencia: fondo blanco para PNG/WebP con canal alfa.
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       ctx.scale(k, k);
       current.shapes.forEach(s => drawShape(ctx, s, current.scale));
@@ -336,11 +362,14 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { if (pending) setPending(null); else onCancel(); }
+      if (e.key !== 'Escape') return;
+      if (confirmDiscard) setConfirmDiscard(false);
+      else if (pending) setPending(null);
+      else requestClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, pending, onCancel]);
+  });
 
   const textPos = useMemo(() => {
     if (pending?.kind !== 'text' || !imgSize) return null;
@@ -356,9 +385,9 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
     : 'Sin calibrar: las cotas piden un texto. Use Calibrar para medir.';
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Editor de anotaciones y cotas" className="fixed inset-0 z-[100] flex flex-col bg-slate-950 text-white">
+    <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Editor de anotaciones y cotas" className="fixed inset-0 z-[100] flex flex-col bg-slate-950 text-white outline-none">
       <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
-        <button type="button" aria-label="Cerrar sin guardar" title="Cerrar sin guardar" onClick={onCancel} className={`${iconBtn} bg-white/10 hover:bg-white/20`}>
+        <button type="button" aria-label="Cerrar sin guardar" title="Cerrar sin guardar" onClick={requestClose} className={`${iconBtn} bg-white/10 hover:bg-white/20`}>
           <X className="h-5 w-5" />
         </button>
         <div className="min-w-0 flex-1 text-center">
@@ -366,7 +395,7 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
           <p className="truncate text-[10px] text-slate-400">{hint}</p>
         </div>
         {!readOnly ? (
-          <button type="button" aria-label="Guardar anotaciones" title="Guardar anotaciones" onClick={save} disabled={saving || !imgSize}
+          <button type="button" aria-label="Guardar anotaciones" title="Guardar anotaciones" onClick={save} disabled={saving || !imgSize || pending !== null}
             className="flex h-11 items-center gap-1 rounded-xl bg-blue-600 px-4 text-[11px] font-black uppercase hover:bg-blue-500 disabled:opacity-40">
             <Check className="h-4 w-4" /> Guardar
           </button>
@@ -404,18 +433,32 @@ export default function ImageAnnotationEditor({ open, src, initial, readOnly = f
         </div>
       )}
 
-      <div ref={wrapRef} className="relative min-h-0 flex-1">
+      {confirmDiscard && (
+        <div role="alertdialog" aria-label="Descartar cambios" className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-900/60 px-3 py-2 text-xs">
+          <span>Hay anotaciones sin guardar. ¿Descartarlas?</span>
+          <span className="flex gap-2">
+            <button type="button" autoFocus onClick={() => setConfirmDiscard(false)} className="h-9 rounded-lg bg-white/10 px-3 font-bold">Seguir editando</button>
+            <button type="button" onClick={onCancel} className="h-9 rounded-lg bg-red-600 px-3 font-bold">Descartar</button>
+          </span>
+        </div>
+      )}
+
+      <div ref={wrapRef} className="relative min-h-0 flex-1 overflow-hidden">
         {loadError && <p className="absolute inset-0 flex items-center justify-center text-sm text-red-300">No se pudo cargar la imagen.</p>}
         {!imgSize && !loadError && <p className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">Cargando imagen...</p>}
         <canvas
           ref={canvasRef}
           aria-label="Lienzo de anotación"
           style={{ width: box.w, height: box.h, touchAction: 'none' }}
-          className="block"
+          className="absolute inset-0 block"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={() => setDraft(null)}
+          onPointerCancel={e => {
+            if (e.pointerId !== activePointerRef.current) return;
+            activePointerRef.current = null;
+            setDraft(null);
+          }}
         />
 
         {pending?.kind === 'text' && textPos && (

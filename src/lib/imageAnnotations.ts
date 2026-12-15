@@ -47,6 +47,25 @@ export function formatDimension(shape: AnnotationShape, scale?: AnnotationScale)
 }
 
 /** Rectángulo (en px de pantalla) que ocupa la imagen dentro de un contenedor con object-fit: contain. */
+/**
+ * Interpreta el largo real ingresado al calibrar. Acepta coma o punto decimal
+ * ("60", "1,25", "0.8"). Rechaza un separador seguido de exactamente 3 dígitos
+ * ("1.200", "1,200"), que puede ser separador de miles: una escala 1000 veces
+ * errónea afectaría todas las cotas.
+ */
+export function parseRealLength(input: string): { ok: true; value: number } | { ok: false; error: string } {
+  const raw = String(input || '').trim().replace(/\s+/g, '');
+  if (!/^\d+(?:[.,]\d+)?$/.test(raw)) {
+    return { ok: false, error: 'Ingrese un número, por ejemplo 60 o 1,25 (sin separador de miles).' };
+  }
+  if (/^\d{1,3}[.,]\d{3}$/.test(raw)) {
+    return { ok: false, error: `"${raw}" es ambiguo: escriba ${raw.replace(/[.,]/, '')} (sin separador de miles) o use otra unidad.` };
+  }
+  const value = Number(raw.replace(',', '.'));
+  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: 'Ingrese un largo real mayor que cero.' };
+  return { ok: true, value };
+}
+
 export function containRect(rect: Rect, imgW: number, imgH: number) {
   const k = Math.min(rect.width / imgW, rect.height / imgH);
   const w = imgW * k;
