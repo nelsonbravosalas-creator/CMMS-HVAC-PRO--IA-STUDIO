@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { solicitarPersistencia } from './lib/archivosLocales/persistencia';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -17,6 +18,9 @@ if (import.meta.env.VITE_DISABLE_PWA === 'true' && 'serviceWorker' in navigator)
       .catch(console.warn);
   }
 }
+
+// Las fotos solo existen en este equipo: pedir que el navegador no borre el almacenamiento por su cuenta.
+void solicitarPersistencia();
 
 const queryClient = new QueryClient({
   defaultOptions: {

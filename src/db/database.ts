@@ -464,7 +464,8 @@ export async function clearTenantOperationalCache() {
     db.events,
     db.inventory,
     db.audit_logs,
-    db.blobs,
+    // db.blobs ya no se limpia al cambiar de cliente: con la decisión de guardar las fotos solo en el
+    // equipo (docs/PLAN_EDITOR_IMAGENES.md, sección 13), borrarlas aquí las perdería para siempre.
     db.obras,
     db.participantes_obra,
     db.anotaciones,

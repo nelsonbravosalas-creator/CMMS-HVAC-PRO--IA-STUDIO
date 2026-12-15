@@ -441,3 +441,29 @@ Fuente: documentación oficial de Vercel consultada con el conector de Vercel (b
 | Otro usuario no ve las fotos de un informe salvo en el PDF | Comportamiento aceptado por la decisión; la excepción ITO cubre el trabajo entre varias personas |
 | Acceso indebido a PDF o evidencia | Almacén privado; descarga solo por un handler que verifica sesión, cliente y obra |
 | Costo de Vercel Blob | Cuota sin verificar; revisar en el panel antes de producción |
+
+### 13.9 Avance: fase A1 terminada (2026-12-15)
+
+| Pieza | Archivo |
+|-------|---------|
+| Base propia `CMMS_ArchivosLocales`, separada de la operativa: **cerrar sesión borra la base operativa (`db.delete()` en `AuthContext.tsx` y `App.tsx`), no esta** | `src/lib/archivosLocales/almacen.ts` |
+| Cada archivo queda asociado a usuario y cliente; la pantalla solo muestra los del usuario con sesión y el cliente activo | `almacen.ts` |
+| Guardar, copia editada (`ed1`, `ed2`… sin tocar el original), renombrar y mover con nombre único, borrar, contar sin PDF, exportar (Compartir o descarga) | `almacen.ts` |
+| Nombres y carpetas sugeridos (convención P4), limpieza de caracteres, árbol de carpetas | `src/lib/archivosLocales/nombres.ts` |
+| Almacenamiento persistente pedido al abrir la aplicación y estado de uso | `src/lib/archivosLocales/persistencia.ts`, `src/main.tsx` |
+| `db.blobs` (fotos de tickets) ya no se borra al cambiar de cliente | `src/db/database.ts` |
+| Pantalla «Archivos del equipo» (`/archivos`): carpetas, fotos, sin PDF, protección, exportar, renombrar, borrar | `src/pages/ArchivosEquipo.tsx` |
+| 9 pruebas de nombres y carpetas | `tests/archivos-locales.test.ts` |
+
+**Verificado:** `tsc` sin errores, `vite build` correcto, `npm test` en verde (72 pruebas). En Chromium: guardar dos fotos
+con nombre sugerido y único, mover una a `c1/Obra 003/ITO 0001/R00`, las fotos siguen tras borrar la base operativa
+(como al cerrar sesión), otro usuario del mismo navegador no las ve, sin desborde en móvil.
+
+**Pendiente o fuera de A1:**
+- Las galerías del informe, la orden de servicio y el ticket todavía no usan este almacén (fase E4). Las fotos de
+  tickets siguen en `db.blobs`, que el cierre de sesión borra.
+- El reinicio completo de la aplicación (`resetApplicationData`) **no** borra estas fotos; se borran una a una desde
+  la pantalla. Falta decidir si debe haber «borrar todas las fotos de este equipo».
+- La persistencia no se pudo comprobar como concedida: Chromium sin interfaz la niega. Probar en un teléfono con la
+  aplicación instalada.
+- Privacidad: quien abra las herramientas de desarrollo del navegador podría ver fotos de otro usuario del mismo equipo.
