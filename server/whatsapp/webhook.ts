@@ -25,6 +25,7 @@ import {
   releasePhoneLock,
   resolveUser,
   saveSession,
+  type PhoneLock,
   type SqlClient,
 } from './store.js';
 
@@ -33,6 +34,7 @@ export const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 const MAX_MESSAGE_AGE_MS = 24 * 60 * 60 * 1000;
 const LOCK_RETRIES = 8;
 const LOCK_WAIT_MS = 400;
+const IGNORED_TYPES = new Set(['reaction', 'system', 'ephemeral', 'unknown', 'errors']);
 
 export interface WebhookDeps {
   sql: SqlClient;
@@ -70,18 +72,36 @@ export async function processWebhook(rawBody: Buffer, signatureHeader: unknown, 
   let processed = 0;
   let deferred = 0;
   for (const message of extractMessages(payload)) {
-    const result = await processMessage(message, deps).catch(error => {
-      console.error('[whatsapp] error no controlado:', (error as Error)?.message);
-      return 'done' as const;
-    });
-    if (result === 'deferred') deferred++;
-    else if (result === 'done') processed++;
+    const result = await processMessage(message, deps);
+    if (result === 'deferred') {
+      // Se corta el lote para no procesar mensajes posteriores antes que este:
+      // Meta reintenta todo y lo ya procesado se omite por idempotencia.
+      deferred++;
+      break;
+    }
+    if (result === 'done') processed++;
   }
   // 503 pide a Meta reintentar el lote; lo ya procesado se omite por idempotencia.
   return { status: deferred > 0 ? 503 : 200, processed, deferred };
 }
 
+/** Errores transitorios (BD, red) antes de responder: se libera el mensaje y Meta reintenta. */
 async function processMessage(message: IncomingMessage, deps: WebhookDeps): Promise<'done' | 'skipped' | 'deferred'> {
+  let claimed = false;
+  try {
+    return await processClaimed(message, deps, () => { claimed = true; });
+  } catch (error) {
+    console.error('[whatsapp] error transitorio, se reintentará:', (error as Error)?.message);
+    if (claimed) await releaseInbound(deps.sql, message.id).catch(() => undefined);
+    return 'deferred';
+  }
+}
+
+async function processClaimed(
+  message: IncomingMessage,
+  deps: WebhookDeps,
+  markClaimed: () => void,
+): Promise<'done' | 'skipped' | 'deferred'> {
   const { sql } = deps;
   const now = deps.now?.() ?? Date.now();
   if (now - message.timestamp > MAX_MESSAGE_AGE_MS) return 'skipped';
@@ -91,6 +111,13 @@ async function processMessage(message: IncomingMessage, deps: WebhookDeps): Prom
   if (!rate.allowed) return 'skipped';
 
   if (!(await claimInbound(sql, message.id, message.from, message.type, now))) return 'skipped';
+  markClaimed();
+
+  // Reacciones y similares no son parte de la conversación: se ignoran sin responder.
+  if (message.type === 'unsupported' && IGNORED_TYPES.has(message.original)) {
+    await completeInbound(sql, message.id, null);
+    return 'done';
+  }
 
   const user = await resolveUser(sql, message.from);
   if (!user) {
@@ -100,12 +127,12 @@ async function processMessage(message: IncomingMessage, deps: WebhookDeps): Prom
     return 'done';
   }
 
-  let version: number | null = null;
-  for (let attempt = 0; attempt < LOCK_RETRIES && version === null; attempt++) {
-    version = await acquirePhoneLock(sql, message.from, deps.now?.() ?? Date.now());
-    if (version === null) await (deps.sleep ?? defaultSleep)(LOCK_WAIT_MS);
+  let lock: PhoneLock | null = null;
+  for (let attempt = 0; attempt < LOCK_RETRIES && lock === null; attempt++) {
+    lock = await acquirePhoneLock(sql, message.from, deps.now?.() ?? Date.now());
+    if (lock === null) await (deps.sleep ?? defaultSleep)(LOCK_WAIT_MS);
   }
-  if (version === null) {
+  if (lock === null) {
     await releaseInbound(sql, message.id);
     return 'deferred';
   }
@@ -117,17 +144,23 @@ async function processMessage(message: IncomingMessage, deps: WebhookDeps): Prom
     const session = await loadSession(sql, message.from, deps.now?.() ?? Date.now());
     const input = await toEngineInput(message, deps);
     logBody = message.type === 'text' ? message.text : input.kind === 'audio' ? input.transcript : message.type;
-    const ports = createSqlPorts(sql, { extractWithAI: deps.extract ?? extractAnswer });
+    if (session.version !== lock.version) throw new Error('versión de sesión inesperada');
+    const ports = createSqlPorts(sql, { extractWithAI: deps.extract ?? extractAnswer, user });
     const result = await handleMessage(session.state, input, user, ports);
     state = result.state;
     replies = result.replies;
-    const saved = await saveSession(sql, message.from, state, session.version);
-    if (!saved) console.warn('[whatsapp] la sesión cambió durante el procesamiento');
+    const saved = await saveSession(sql, message.from, state, lock);
+    if (!saved) {
+      // El lease venció y otra ejecución tomó la sesión: no se informa un avance que no quedó guardado.
+      console.warn('[whatsapp] la sesión cambió durante el procesamiento');
+      state = undefined;
+      replies = [{ type: 'text', text: 'Tu mensaje llegó mientras procesaba otro. Revisa con *ESTADO* y repite tu respuesta si no quedó registrada.' }];
+    }
   } catch (error) {
     console.error('[whatsapp] error procesando mensaje:', (error as Error)?.message);
     replies = [{ type: 'text', text: 'No pude procesar tu mensaje. Intenta de nuevo en unos segundos.' }];
   } finally {
-    await releasePhoneLock(sql, message.from).catch(() => undefined);
+    await releasePhoneLock(sql, message.from, lock).catch(() => undefined);
   }
 
   await completeInbound(sql, message.id, logBody, state?.report?.uuid);
@@ -145,7 +178,7 @@ async function processMessage(message: IncomingMessage, deps: WebhookDeps): Prom
 const defaultSleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 const MEDIA_ERRORS: Record<string, string> = {
-  too_large: 'El archivo es demasiado pesado. Para fotos usa la calidad estándar de WhatsApp (no HD); los audios deben durar menos de 5 minutos.',
+  too_large: 'El archivo es demasiado pesado (fotos: máx. 160 KB; audios: máx. 5 minutos). Envía la foto en calidad estándar de WhatsApp, no HD, o agrégala después desde la app.',
   bad_type: 'Formato no permitido. Envía fotos JPEG/PNG/WebP o notas de voz.',
   download_failed: 'No pude descargar el archivo desde WhatsApp. Intenta enviarlo de nuevo.',
   not_configured: 'La recepción de archivos no está configurada. Avisa al administrador.',

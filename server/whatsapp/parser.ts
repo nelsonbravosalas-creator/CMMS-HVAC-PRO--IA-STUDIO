@@ -70,7 +70,17 @@ export function parseOrderFolio(text: string): string | null {
   const withoutVerb = raw.replace(/^(?:iniciar|inicio|abrir|orden|os\s*n[°º]?)\s+/i, '').trim();
   const prefixed = withoutVerb.match(/\b(OS)[\s_-]*([A-Za-z0-9-]{1,60})\b/i);
   if (prefixed) return `OS-${prefixed[2]}`.toUpperCase();
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(withoutVerb)) return withoutVerb;
+  // Un folio sin prefijo debe contener al menos un dígito ("hola" no es un folio).
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(withoutVerb) && /\d/.test(withoutVerb)) return withoutVerb;
+  return null;
+}
+
+/** Confirmación corta: "sí", "sí, correcto", "correcto", "no", "no, está mal". */
+export function parseConfirmation(text: string): 'si' | 'no' | null {
+  const normalized = normalizeText(text).replace(/[,;.!]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized || normalized.split(' ').length > 4) return null;
+  if (/^(si|s|correcto|confirmo|exacto|ok si|esta bien)\b/.test(normalized)) return 'si';
+  if (/^(no|incorrecto|esta mal)\b/.test(normalized)) return 'no';
   return null;
 }
 

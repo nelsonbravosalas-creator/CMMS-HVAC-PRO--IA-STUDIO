@@ -159,3 +159,31 @@ test('parser: números, presiones y corrientes', () => {
   assert.equal(parseCurrents('L2 12').ok, false);
   assert.equal(parseCurrents('600 1 1').ok, false);
 });
+
+test('error transitorio de la base: el lote responde 503 para que Meta reintente', async () => {
+  const previous = process.env.WHATSAPP_APP_SECRET;
+  process.env.WHATSAPP_APP_SECRET = 'x';
+  const body = Buffer.from(JSON.stringify({
+    entry: [{ changes: [{ field: 'messages', value: { messages: [
+      { id: 'm1', from: '56911112222', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'OS-1' } },
+      { id: 'm2', from: '56911112222', timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text', text: { body: 'AC-01' } },
+    ] } }] }],
+  }));
+  let queries = 0;
+  const sql: any = async () => { queries++; throw new Error('neon caído'); };
+  const outcome = await processWebhook(body, sign(body, 'x'), { sql });
+  assert.equal(outcome.status, 503);
+  assert.equal(outcome.deferred, 1);
+  assert.equal(outcome.processed, 0);
+  assert.equal(queries, 1, 'corta el lote en el primer mensaje diferido para no desordenar la conversación');
+  if (previous === undefined) delete process.env.WHATSAPP_APP_SECRET; else process.env.WHATSAPP_APP_SECRET = previous;
+});
+
+test('parser: confirmaciones cortas y folios sin dígitos', async () => {
+  const { parseConfirmation } = await import('../server/whatsapp/parser.ts');
+  assert.equal(parseConfirmation('Sí, correcto'), 'si');
+  assert.equal(parseConfirmation('no, está mal'), 'no');
+  assert.equal(parseConfirmation('la presión baja está en 118 y la alta en 310'), null);
+  assert.equal(parseOrderFolio('hola'), null);
+  assert.equal(parseOrderFolio('1700000000'), '1700000000');
+});

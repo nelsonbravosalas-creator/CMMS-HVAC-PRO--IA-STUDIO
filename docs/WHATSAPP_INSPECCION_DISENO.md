@@ -62,7 +62,7 @@ La columna `reports.data` **no** contiene directamente el checklist: guarda el r
 | 2 | Presiones circuito 1: baja y alta (psi) | `circuits[0].pb`, `circuits[0].pa` | Dos números, 0–700 psi, baja < alta |
 | 3 | Consumos compresor 1: L1, L2, L3 (A) | `circuits[0].compressors[0].r/s/t` | Tres números, 0–500 A |
 | 4 | Hallazgos y observaciones | `observaciones` | Texto libre, 3–2000 caracteres |
-| 5 | Fotos de evidencia (enviar y luego LISTO) | `galeria[] = { src, desc }` | Máx. 3 fotos, JPEG/PNG/WebP, máx. 300 KB c/u y 700 KB en total |
+| 5 | Fotos de evidencia (enviar y luego LISTO) | `galeria[] = { src, desc }` | Máx. 3 fotos, JPEG/PNG/WebP, máx. 160 KB c/u y 700 KB en total |
 
 El índice `0` del checklist corresponde a "Inspección visual general", el primer ítem de `CHECKLIST_ITEMS` en `src/pages/EditorInforme.tsx`, que indexa el checklist por posición.
 
@@ -159,11 +159,11 @@ stateDiagram-v2
 5. Límite por teléfono: 30 mensajes por minuto (`consumeRateLimit`), **antes** de cualquier otra consulta.
 6. **Idempotencia con lease:** el mensaje se reclama con `estado='processing'` y `locked_until = ahora + 60 s`. Solo se marca `done` al terminar. Si la función muere a mitad, el lease vence y el reintento de Meta lo vuelve a procesar.
 7. Busca el teléfono en `cmms_wa_contactos` (activo) y el usuario activo. Si no existe: **silencio** (evita enumeración de números y costos) y solo se registra el hash.
-8. **Serialización por teléfono:** toma un lease de 30 s sobre `cmms_wa_sesiones` (un álbum de fotos llega como varios webhooks simultáneos). Reintenta 8 veces cada 400 ms; si no lo obtiene, libera el mensaje y responde `503` para que Meta reintente el lote.
+8. **Serialización por teléfono:** toma un lease de 90 s (cubre el peor caso de una nota de voz: metadata + descarga + IA) identificado por un token; solo quien lo tomó puede liberarlo o guardar la sesión sobre `cmms_wa_sesiones` (un álbum de fotos llega como varios webhooks simultáneos). Reintenta 8 veces cada 400 ms; si no lo obtiene, libera el mensaje y responde `503` para que Meta reintente el lote.
 9. Normaliza la entrada (texto, botón, audio, imagen) y la pasa al motor de conversación.
 10. Guarda la sesión, libera el lease, envía las respuestas en secuencia por la Graph API y responde `200`.
 
-Un error interno durante el procesamiento no reintenta (evita bucles): marca el mensaje `done`, registra el error y avisa "No pude procesar tu mensaje, intenta de nuevo".
+Un error transitorio de base de datos o red **antes** de procesar libera el mensaje y responde `503` (Meta reintenta). Si un mensaje del lote se difiere, el lote se corta ahí para no desordenar la conversación. Un error interno del motor durante el procesamiento no reintenta (evita bucles): marca el mensaje `done`, registra el error y avisa "No pude procesar tu mensaje, intenta de nuevo".
 
 **Cuerpo crudo para la firma:** en Express, `express.json({ verify })` guarda `req.rawBody` solo para `/api/whatsapp*`. En Vercel, el handler lee el stream sin tocar `req.body` (el parseo de `@vercel/node` es perezoso). Esto debe verificarse en un despliegue Preview antes del piloto.
 
@@ -202,7 +202,7 @@ Si Gemini no está disponible (sin clave, cuota o error), el bot responde: "No p
 
 - Imagen entrante → descarga por el mismo mecanismo seguro → validación de tipo real por cabecera de bytes (JPEG/PNG/WebP) y tamaño (≤ 5 MB).
 - Se guarda en `galeria` como data-URL (igual que hoy en la app) con `desc` = pie de foto de WhatsApp o "Evidencia WhatsApp".
-- **Corrección QA:** el push de la app rechaza solicitudes de más de 1 MiB y el informe completo viaja en un solo registro. Por eso el piloto acepta **máx. 3 fotos, 300 KB cada una y 700 KB de galería en total**, verificado de forma atómica en el `UPDATE`. Las fotos HD de WhatsApp superan ese peso: el bot pide reenviarlas en calidad estándar.
+- **Corrección QA:** el push de la app rechaza solicitudes de más de 1 MiB y el informe completo viaja en un solo registro. Por eso el piloto acepta **máx. 3 fotos, 160 KB cada una y 700 KB de galería en total** (3 × 160 KB en base64 ≈ 660 KB), verificado de forma atómica en el `UPDATE`. Las fotos HD de WhatsApp superan ese peso: el bot pide reenviarlas en calidad estándar.
 - Fase 2: mover a storage de objetos con URL firmada, como describe §7.6 de `REGLAS_DE_NEGOCIO.md`.
 
 ## 7. Cierre y reglas de negocio
@@ -307,7 +307,7 @@ interface ImageAnnotations {
 |---|---|---|---|
 | 1 | `reports.data` es el registro completo envuelto, no el contenido directo | Alta | Corregido (§2.1) y aplicado en `store.ts` |
 | 2 | Faltaban `machineData` y `generalData` (el TAG es obligatorio para finalizar) | Alta | El bot los llena desde `assets` y el usuario |
-| 3 | Fotos base64 superan el límite de 1 MiB del push | Alta | 3 fotos, 300 KB c/u, 700 KB en total (§6) |
+| 3 | Fotos base64 superan el límite de 1 MiB del push | Alta | 3 fotos, 160 KB c/u, 700 KB en total (§6) |
 | 4 | Pull limitado a 200 filas y cursor con reloj del cliente | Alta (previo) | Documentado como R-9; fuera del alcance del piloto |
 | 5 | Sobrescritura LWW app ↔ bot | Alta | Documentado como R-8 con regla operativa |
 | 6 | La idempotencia "insertar antes de procesar" perdía mensajes | Alta | Lease `processing`/`done` con vencimiento (§4.2) |
@@ -322,6 +322,19 @@ interface ImageAnnotations {
 | 16 | §4.3 contradictorio (el administrador es global) | Media | Corregido |
 | 17–20 | Índices, prompt injection, casos borde, `updated_at` | Baja | Validación de la salida de IA con el parser; revalidación de la OS en cada escritura; `updated_at` siempre creciente |
 
-### 13.2 QA del código
+### 13.2 QA del código — backend (revisor independiente, modelo Sonnet)
 
-Ver la sección de resultados del Pull Request (pruebas automatizadas y revisiones independientes del backend y del editor).
+| # | Hallazgo | Severidad | Resolución |
+|---|---|---|---|
+| 1 | Error transitorio de BD tras reclamar el mensaje lo dejaba en `processing` con respuesta 200 (mensaje perdido) | Media | Se libera el mensaje y se responde 503 |
+| 2 | Un mensaje diferido se reintentaba después de los siguientes (orden roto) | Media | El lote se corta en el primer diferido |
+| 3 | Lease de 30 s menor que el peor caso; liberación incondicional | Media | Lease de 90 s con token; guardar/liberar solo con el token propio; aviso al usuario si la sesión cambió |
+| 4 | Reasignar un teléfono conservaba la sesión del usuario anterior (otro cliente) | Media | Se borra la sesión en cada cambio del vínculo y se revalida el cliente en cada escritura |
+| 5 | Confirmación por voz ("sí, correcto") no se reconocía y podía guardarse como observación | Media | `parseConfirmation` para texto y audio en la confirmación |
+| 6 | Informe eliminado dejaba al usuario en un error repetido | Baja | Se trata como no editable y se reinicia la sesión |
+| 7 | Criterio de borrador distinto entre lecturas y escrituras (`offline_draft`) | Baja | Unificado: editable salvo finalizado/firmado/bloqueado |
+| 8 | Tope por foto incoherente con el total de la galería | Baja | 160 KB por foto |
+| 9 | Sin salida visible al equivocar la OS; "hola" se buscaba como folio | Baja | Mensaje con CANCELAR; un folio sin prefijo debe tener dígitos |
+| 10 | Con detalle pendiente, un botón de estado se guardaba como hallazgo | Baja | El nuevo estado reemplaza al anterior |
+| 11 | Reacciones generaban respuestas innecesarias | Baja | Se ignoran sin responder |
+| 12 | LWW con la app | Baja | Ya documentado como R-8 |

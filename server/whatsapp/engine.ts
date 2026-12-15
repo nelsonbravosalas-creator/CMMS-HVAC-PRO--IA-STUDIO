@@ -13,6 +13,7 @@ import {
   parseObservation,
   parseOrderFolio,
   parsePressures,
+  parseConfirmation,
   parseVisualStatus,
   type ParseResult,
   type VisualStatus,
@@ -213,6 +214,9 @@ function parseForQuestion(question: 1 | 2 | 3 | 4, raw: string, partialStatus?: 
   switch (question) {
     case 1: {
       if (partialStatus) {
+        const newStatus = parseVisualStatus(raw);
+        // Un nuevo estado (botón o palabra) reemplaza al anterior; no se guarda como hallazgo.
+        if (newStatus) return { ok: true, value: { question: 1, status: newStatus, findings: '' } };
         const findings = parseObservation(raw);
         return 'error' in findings ? findings : { ok: true, value: { question: 1, status: partialStatus, findings: findings.value } };
       }
@@ -324,7 +328,7 @@ export async function handleMessage(
       }
       const asset = await ports.findAsset(state.order, tag);
       if (!asset) {
-        replies.push(text(`El TAG *${tag}* no existe en la sucursal de esta OS. Revísalo o regístralo en la app.`));
+        replies.push(text(`El TAG *${tag}* no existe en la sucursal de la OS ${state.order.folio}. Revísalo o regístralo en la app. Para cambiar de OS escribe *CANCELAR*.`));
         return done();
       }
       const resumable = await ports.findResumableReport(state.order, asset.tag, user);
@@ -341,15 +345,24 @@ export async function handleMessage(
 
     case 'CONFIRMA_VOZ': {
       if (!state.report || !state.pending || !state.question) return done(initialState());
-      if (command?.type === 'si') {
+      // "sí", "sí, correcto", "no, está mal"… también por audio.
+      const confirmation = command?.type === 'si' || command?.type === 'no'
+        ? command.type
+        : input.kind === 'text' || input.kind === 'audio' ? parseConfirmation(rawText) : null;
+      if (confirmation === 'si') {
         return applyAnswer(state, state.pending.value, 'voz', state.pending.transcript, ports, replies);
       }
-      if (command?.type === 'no') {
+      if (confirmation === 'no') {
         replies.push(text('Entendido, vuelve a responder (texto o audio).'));
         replies.push(questionPrompt(state.question));
         return done({ ...state, step: 'PREGUNTA', pending: undefined, partialStatus: undefined });
       }
-      // Cualquier otra respuesta se toma como una nueva respuesta a la misma pregunta.
+      // Otra respuesta se toma como una nueva respuesta a la misma pregunta, que
+      // también requerirá confirmación si viene por voz.
+      if (input.kind === 'button') {
+        replies.push({ type: 'buttons', text: 'Responde *Sí* para guardar o *No* para repetir.', buttons: [{ id: 'confirm_si', title: 'Sí' }, { id: 'confirm_no', title: 'No' }] });
+        return done();
+      }
       return answerQuestion({ ...state, step: 'PREGUNTA', pending: undefined }, input, rawText, ports, replies);
     }
 

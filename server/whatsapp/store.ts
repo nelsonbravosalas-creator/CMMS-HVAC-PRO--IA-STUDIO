@@ -27,7 +27,7 @@ import { MAX_PHOTOS, SESSION_TTL_MS, initialState } from './engine.js';
 export type SqlClient = (strings: TemplateStringsArray, ...values: any[]) => Promise<any[]>;
 
 /** Peso máximo por foto (bytes del binario) y total de la galería del informe. */
-export const MAX_PHOTO_BYTES = 300 * 1024;
+export const MAX_PHOTO_BYTES = 160 * 1024;
 export const MAX_GALLERY_JSON_BYTES = 700 * 1024;
 const PROCESSING_LOCK_MS = 60_000;
 const OPEN_ORDER_STATES = ['abierto', 'en_progreso', 'completado'];
@@ -149,31 +149,40 @@ export async function upsertContact(sql: SqlClient, phone: string, userId: strin
     VALUES (${phone}, ${userId}, ${activo}, ${now}, ${now})
     ON CONFLICT (telefono) DO UPDATE SET user_id = EXCLUDED.user_id, activo = EXCLUDED.activo, updated_at = EXCLUDED.updated_at
   `;
-  if (!activo) await sql`DELETE FROM cmms_wa_sesiones WHERE telefono = ${phone}`;
+  // Reasignar o desactivar el número invalida la conversación en curso (otro usuario, otros clientes).
+  await sql`DELETE FROM cmms_wa_sesiones WHERE telefono = ${phone}`;
 }
 
 // ---------------------------------------------------------------- sesión
 
-const PHONE_LOCK_MS = 30_000;
+const PHONE_LOCK_MS = 90_000;
 
 /**
  * Toma un "lease" exclusivo sobre la sesión del teléfono, para que los
  * mensajes concurrentes (p. ej. un álbum de fotos) se procesen de a uno.
  * Crea la fila si no existe. Devuelve la versión actual o null si está tomada.
  */
-export async function acquirePhoneLock(sql: SqlClient, phone: string, now = Date.now()): Promise<number | null> {
+export interface PhoneLock {
+  version: number;
+  /** Valor de lock_until escrito por esta ejecución: solo ella puede liberarlo. */
+  token: number;
+}
+
+export async function acquirePhoneLock(sql: SqlClient, phone: string, now = Date.now()): Promise<PhoneLock | null> {
+  const token = now + PHONE_LOCK_MS;
   const rows = await sql`
     INSERT INTO cmms_wa_sesiones (telefono, estado, version, updated_at, expires_at, lock_until)
-    VALUES (${phone}, ${JSON.stringify(initialState())}::jsonb, 0, ${now}, 0, ${now + PHONE_LOCK_MS})
+    VALUES (${phone}, ${JSON.stringify(initialState())}::jsonb, 0, ${now}, 0, ${token})
     ON CONFLICT (telefono) DO UPDATE SET lock_until = EXCLUDED.lock_until
       WHERE cmms_wa_sesiones.lock_until IS NULL OR cmms_wa_sesiones.lock_until < ${now}
     RETURNING version
   `;
-  return rows.length ? Number(rows[0].version) : null;
+  return rows.length ? { version: Number(rows[0].version), token } : null;
 }
 
-export async function releasePhoneLock(sql: SqlClient, phone: string) {
-  await sql`UPDATE cmms_wa_sesiones SET lock_until = NULL WHERE telefono = ${phone}`;
+/** Libera solo si el lease sigue siendo de esta ejecución. */
+export async function releasePhoneLock(sql: SqlClient, phone: string, lock: PhoneLock) {
+  await sql`UPDATE cmms_wa_sesiones SET lock_until = NULL WHERE telefono = ${phone} AND lock_until = ${lock.token}`;
 }
 
 export async function loadSession(sql: SqlClient, phone: string, now = Date.now()): Promise<{ state: SessionState; version: number }> {
@@ -185,13 +194,13 @@ export async function loadSession(sql: SqlClient, phone: string, now = Date.now(
   return { state: expired || !state?.step ? initialState() : state, version: Number(row.version) };
 }
 
-/** Guarda el estado, libera el lease y verifica la versión (defensa adicional). */
-export async function saveSession(sql: SqlClient, phone: string, state: SessionState, version: number, now = Date.now()) {
+/** Guarda el estado y libera el lease, solo si la versión y el lease siguen siendo de esta ejecución. */
+export async function saveSession(sql: SqlClient, phone: string, state: SessionState, lock: PhoneLock, now = Date.now()) {
   const rows = await sql`
     UPDATE cmms_wa_sesiones
     SET estado = ${JSON.stringify(state)}::jsonb, version = version + 1, updated_at = ${now},
         expires_at = ${now + SESSION_TTL_MS}, lock_until = NULL
-    WHERE telefono = ${phone} AND version = ${version}
+    WHERE telefono = ${phone} AND version = ${lock.version} AND lock_until = ${lock.token}
     RETURNING version
   `;
   return rows.length > 0;
@@ -270,7 +279,14 @@ function isEditableRecord(record: any) {
   return !['finalizado', 'firmado', 'bloqueado'].includes(state);
 }
 
-export function createSqlPorts(sql: SqlClient, options: { extractWithAI?: EnginePorts['extractWithAI'] } = {}): EnginePorts {
+const EDITABLE_STATE_SQL = ['finalizado', 'firmado', 'bloqueado'];
+
+export function createSqlPorts(
+  sql: SqlClient,
+  options: { extractWithAI?: EnginePorts['extractWithAI']; user?: UserContext } = {},
+): EnginePorts {
+  const tenantAllowed = (clienteId: string) =>
+    !options.user || options.user.isAdmin || options.user.clienteIds.includes(clienteId);
   const ensureOrderOpen = async (report: ReportRef) => {
     const rows = await sql`
       SELECT o.estado
@@ -284,8 +300,9 @@ export function createSqlPorts(sql: SqlClient, options: { extractWithAI?: Engine
   /** Lee-modifica-escribe con control optimista sobre updated_at (3 intentos). */
   const mutateReport = async (report: ReportRef, mutate: (inner: any) => any) => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const rows = await sql`SELECT data, updated_at FROM reports WHERE uuid_sync = ${report.uuid} AND deleted_at IS NULL LIMIT 1`;
-      if (!rows[0]) throw new Error('El informe ya no existe');
+      const rows = await sql`SELECT data, updated_at, cliente_id FROM reports WHERE uuid_sync = ${report.uuid} AND deleted_at IS NULL LIMIT 1`;
+      // Informe eliminado o de un cliente al que el usuario ya no tiene acceso: no editable.
+      if (!rows[0] || !tenantAllowed(rows[0].cliente_id)) return false;
       const record = parseJson(rows[0].data);
       if (!isEditableRecord(record) || !(await ensureOrderOpen(report))) return false;
       const now = Math.max(Date.now(), Number(rows[0].updated_at || 0) + 1);
@@ -345,7 +362,7 @@ export function createSqlPorts(sql: SqlClient, options: { extractWithAI?: Engine
           AND data->'data'->>'origen' = 'whatsapp'
           AND data->'data'->'whatsapp'->>'usuarioId' = ${user.userId}
           AND data->'data'->'machineData'->>'tag' = ${tag}
-          AND COALESCE(data->'data'->>'estado', 'borrador') = 'borrador'
+          AND COALESCE(data->'data'->>'estado', 'borrador') <> ALL(${EDITABLE_STATE_SQL})
         ORDER BY updated_at DESC
         LIMIT 1
       `;
@@ -437,7 +454,8 @@ export function createSqlPorts(sql: SqlClient, options: { extractWithAI?: Engine
             updated_at = GREATEST(${now}::bigint, updated_at + 1)
         WHERE uuid_sync = ${report.uuid}
           AND deleted_at IS NULL
-          AND COALESCE(data->'data'->>'estado', 'borrador') = 'borrador'
+          AND (${options.user ? Boolean(options.user.isAdmin) : true} OR cliente_id = ANY(${options.user?.clienteIds ?? []}))
+          AND COALESCE(data->'data'->>'estado', 'borrador') <> ALL(${EDITABLE_STATE_SQL})
           AND jsonb_array_length(COALESCE(data->'data'->'galeria', '[]'::jsonb)) < ${MAX_PHOTOS}
           AND EXISTS (
             SELECT 1 FROM ordenes_servicio o

@@ -260,3 +260,30 @@ test('applyAnswerToPayload conserva fotos del checklist y limita la bitácora', 
   assert.equal(Object.keys(inner.checklist).length, 1);
   assert.equal(inner.whatsapp.respuestas.length, 50);
 });
+
+test('voz: un audio "sí, correcto" confirma y no se guarda como observación', async () => {
+  const fake = fakePorts();
+  const base = await run(fake.ports, [t('OS-1'), t('AC-01'), t('ok'), t('118 310'), t('12')]);
+  let result = await run(fake.ports, [{ kind: 'audio', transcript: 'compresor con leve vibración' }], base.state);
+  assert.equal(result.state.step, 'CONFIRMA_VOZ');
+  result = await run(fake.ports, [{ kind: 'audio', transcript: 'Sí, correcto' }], result.state);
+  assert.equal(fake.inner.observaciones, 'compresor con leve vibración');
+  assert.equal(result.state.question, 5);
+});
+
+test('pregunta 1: con detalle pendiente, un nuevo estado lo reemplaza', async () => {
+  const fake = fakePorts();
+  const base = await run(fake.ports, [t('OS-1'), t('AC-01'), { kind: 'button', id: 'q1_falla', title: 'Falla' }]);
+  assert.equal(base.state.partialStatus, 'falla');
+  const result = await run(fake.ports, [{ kind: 'button', id: 'q1_ok', title: 'OK' }], base.state);
+  assert.deepEqual(fake.inner.checklist['0'], { status: 'ok', findings: '', photos: [] });
+  assert.equal(result.state.question, 2);
+});
+
+test('IDLE: un saludo muestra la ayuda en vez de buscar una OS', async () => {
+  let searched = false;
+  const fake = fakePorts({ findOrder: async () => { searched = true; return { ok: false, reason: 'not_found' }; } });
+  const result = await run(fake.ports, [t('hola')]);
+  assert.equal(searched, false);
+  assert.match(result.transcript[0], /Inspección por WhatsApp/);
+});
