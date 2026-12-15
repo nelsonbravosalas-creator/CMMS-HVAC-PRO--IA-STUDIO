@@ -262,7 +262,7 @@ Todos los flujos reciben `ResultadoEdicion` y deciden qué guardar según la dec
 | # | Pregunta | Recomendación |
 |---|----------|---------------|
 | D1 | ¿Se abre el editor siempre al tomar una foto, o solo con «Editar»? | Solo con «Editar»; el flujo de terreno debe seguir siendo de un toque |
-| D2 | ¿Se guarda la imagen original además de la editada? | Solo en ITO y Libro de Obra, y solo cuando exista la subida de evidencia por partes; en informes, órdenes y tickets se guarda solo la imagen final y el documento de edición |
+| D2 | ¿Dónde se guardan las fotos? | **Decidido por el propietario (2026-12-15):** las fotos quedan solo en el equipo; se sincroniza solo el PDF. Ver sección 13 |
 | D3 | ¿Se permite dibujo a mano alzada? | No en la primera versión; no se pidió |
 | D4 | ¿Las cotas calculan la medida? | Solo en modo plano con escala calibrada |
 
@@ -312,3 +312,112 @@ Encargo: `docs/REVISION_EDITOR_IMAGENES_PROMPT.md`. Respuesta sin editar: `docs/
 - El límite de **1 MiB por sincronización** y su efecto en el tamaño de la imagen final y en dónde guardar el original.
 - Que la galería del informe ya guarda fotos a tamaño completo (riesgo existente, sección 9).
 - Que `react-konva` 19.3 exige React 19.3; Gemini confirmó la 19.2.7 porque el borrador ya la indicaba.
+
+## 13. Decisión del propietario: fotos locales, solo se sincroniza el PDF (2026-12-15)
+
+> Las fotos se almacenan localmente en el equipo y solo se sincroniza el PDF. La herramienta de edición ejecuta una
+> copia y sugiere un cambio de nombre y ruta.
+
+### 13.1 Qué cambia en el plan
+
+| Antes | Ahora |
+|-------|-------|
+| La imagen final viajaba en el registro (~300 KB) | Ninguna foto viaja. El registro guarda solo referencias locales (`blob:<uuid>`) |
+| El original solo se guardaba con un canal de evidencia aparte | El original y cada copia editada quedan en el equipo |
+| Editar reemplazaba la foto del registro | Editar **crea una copia**; el original no se toca. El editor propone nombre y carpeta |
+| El PDF solo se enviaba por correo | El PDF se sube al servidor y es lo que ven los demás |
+
+Esto ya tiene un precedente en la aplicación: la evidencia del ticket guarda las fotos en la tabla local `blobs` y
+el registro solo lleva la referencia `blob:<uuid>` (`src/components/modals/TicketForm.tsx`).
+
+### 13.2 Lo que comprobé en el código y obliga a cambiar cosas
+
+| Hallazgo | Archivo | Consecuencia |
+|----------|---------|--------------|
+| Al cambiar de cliente se **borra la tabla local de fotos** | `src/db/database.ts`, `clearTenantOperationalCache()` incluye `db.blobs` | Con fotos solo locales, cambiar de cliente las perdería. Las fotos deben ir en una tabla que no se limpie |
+| Hoy **no existe** ningún lugar en el servidor donde guardar PDF | `api/communications.ts` solo los envía por correo (tope 3 MB) | Hay que crear la subida y el almacenamiento de PDF |
+| La sincronización acepta hasta **1 MiB** por envío | `server/vercel/handlers/sync.ts` | El PDF no puede ir por la sincronización; necesita subida aparte, por partes (Vercel acepta ~4,5 MB por petición) |
+| La aplicación no pide almacenamiento persistente | sin `navigator.storage.persist()` | El navegador puede borrar las fotos si falta espacio o la app no se usa; hay que pedirlo |
+
+### 13.3 Límites técnicos de «ruta» en un teléfono
+
+Una aplicación web no puede escribir en una carpeta elegida del teléfono: Safari de iPhone y Chrome de Android no
+permiten elegir carpetas. Solo Chrome y Edge de escritorio pueden. En el teléfono, la «ruta» es una **carpeta dentro de
+la aplicación** (por ejemplo `Cliente / Obra 003 / ITO 0001 / R00`), y la foto se puede **exportar** a la galería o a
+Archivos con el menú Compartir del sistema.
+
+### 13.4 Conflictos con el plan maestro de la ITO
+
+1. **Fotos de varias personas.** El contratista responde observaciones con fotos (R19) y el inspector las verifica. Si
+   las fotos no salen del teléfono del contratista, el inspector no las ve y el informe final no puede incluirlas.
+   Salida posible: cada participante sincroniza **el PDF de su aporte** (por ejemplo, la respuesta del contratista) y el
+   informe final los adjunta como anexos.
+2. **Pérdida del equipo.** Si se pierde o se daña el teléfono antes de generar el PDF, las fotos se pierden. Mitigación:
+   aviso de fotos sin PDF, almacenamiento persistente y copia de seguridad exportable.
+3. **Tope de evidencia.** El tope de 150 MB por ITO pasa a ser espacio del teléfono, no de Neon. Lo que crece en el
+   servidor es el peso de los PDF.
+
+### 13.5 Respuestas del propietario (2026-12-15)
+
+| # | Pregunta | Respuesta |
+|---|----------|-----------|
+| P1 | ¿Qué es la «ruta»? | **Carpeta dentro de la aplicación en todos los equipos, y además una carpeta real del computador en Chrome y Edge de escritorio** |
+| P2 | ¿Cómo llegan las fotos de otro participante? | **Excepción: la evidencia de la ITO y del Libro de Obra sí se sube** (comprimida, por un canal aparte). Las demás fotos quedan locales |
+| P3 | ¿Dónde se guardan los PDF y la evidencia? | **Vercel Blob** |
+| P4 | ¿Qué nombre propone el editor? | **Documento + correlativo**, por ejemplo `ITO-0001.003.CLI.12.26_R00_OBS-04_ed1.jpg` |
+
+### 13.6 Diseño resultante
+
+**Fotos en el equipo**
+- Tabla local nueva `archivos_locales` en Dexie (versión 18): identificador, nombre, ruta, contenido (`Blob`), tipo,
+  original del que salió (si es copia), documento de edición, cliente y documento al que pertenece, fecha.
+- **No** se limpia al cambiar de cliente (a diferencia de `blobs`). Las fotos de otro cliente simplemente no se muestran.
+- Al abrir la aplicación se pide almacenamiento persistente (`navigator.storage.persist()`).
+- Los registros guardan solo referencias `local:<uuid>`; ninguna foto viaja por la sincronización, salvo la excepción ITO.
+
+**Copia al editar**
+- Editar nunca reemplaza: crea un archivo nuevo enlazado al original y el original queda intacto.
+- El editor propone **nombre** y **carpeta**; el usuario puede cambiarlos antes de guardar.
+- Nombre: `<documento>_<revisión>_<referencia>_ed<n>.jpg`. Ejemplos: `ITO-0001.003.CLI.12.26_R00_OBS-04_ed1.jpg`,
+  `INF-26-1A2B3C4D_FOTO-03_ed2.jpg`, `TCK-1042_FOTO-01_ed1.jpg`. `n` es la siguiente edición libre de ese original.
+  Se reemplazan caracteres no válidos en nombres de archivo y se evitan nombres repetidos en la misma carpeta.
+- Carpeta: `<Cliente>/<Obra o sucursal>/<Documento>/<Revisión>`, por ejemplo `CLI/Obra 003/ITO 0001/R00`.
+- En Chrome y Edge de escritorio, el usuario puede vincular una carpeta real del computador (una vez; el permiso se
+  confirma en cada sesión). Desde entonces cada copia también se escribe ahí, con la misma ruta y nombre. En teléfonos
+  se ofrece «Exportar» con el menú Compartir del sistema.
+
+**PDF y evidencia ITO al servidor (Vercel Blob)**
+- Cada PDF generado (informe, orden de servicio, ITO, Libro de Obra) se sube a Vercel Blob; el registro sincronizado
+  guarda la dirección del archivo, su tamaño y su hash SHA-256.
+- La evidencia de la ITO y del Libro de Obra (fotos de inspector y contratista) se sube comprimida (lado mayor 1600 px,
+  ~300 KB) con el mismo canal.
+- La subida va directa del navegador a Vercel Blob con un permiso de corta duración que emite el servidor. Así no pasa
+  por el tope de 4,5 MB de las funciones ni por el de 1 MiB de la sincronización, y **no se agrega ninguna función**:
+  el emisor del permiso va como un handler más dentro de una función existente.
+- Sin conexión, la subida queda en cola y se reintenta como el resto de la sincronización.
+
+**Por verificar antes de construir**
+- Si Vercel Blob permite archivos **privados** en este proyecto. Los informes de clientes no deberían quedar en
+  direcciones públicas aunque sean difíciles de adivinar. Si no, el servidor entrega los PDF con un enlace firmado.
+- Cuota y costo de Vercel Blob en el plan Hobby.
+- Hay que crear el almacén en Vercel y su variable `BLOB_READ_WRITE_TOKEN`; eso lo aprueba el propietario.
+
+### 13.7 Fases ajustadas
+
+| Fase | Contenido |
+|------|-----------|
+| A0 | Verificar Vercel Blob (privacidad, cuota, costo) y crear el almacén con aprobación del propietario |
+| A1 | Almacenamiento local: tabla `archivos_locales`, carpetas, almacenamiento persistente, exportar, y quitar las fotos de la limpieza por cambio de cliente |
+| A2 | Subida de PDF a Vercel Blob desde informe y orden de servicio |
+| E0–E4 | Editor, como en la sección 7, guardando siempre una copia con nombre y carpeta propuestos |
+| A3 | Carpeta real del computador en Chrome y Edge de escritorio |
+| E5 | ITO y Libro de Obra: evidencia subida comprimida, con la Fase 2 del plan maestro |
+
+### 13.8 Riesgos nuevos
+
+| Riesgo | Mitigación |
+|--------|------------|
+| Pérdida del teléfono antes de generar el PDF | Aviso de «fotos sin PDF» en el panel; exportar copia de seguridad |
+| El navegador borra datos por falta de espacio | Almacenamiento persistente; aviso de espacio disponible (`navigator.storage.estimate()`) |
+| Otro usuario no ve las fotos de un informe salvo en el PDF | Comportamiento aceptado por la decisión; la excepción ITO cubre el trabajo entre varias personas |
+| Fotos en direcciones públicas de Vercel Blob | Verificación en A0; enlaces firmados si el almacén no es privado |
