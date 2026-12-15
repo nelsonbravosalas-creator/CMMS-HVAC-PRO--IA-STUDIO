@@ -1,4 +1,5 @@
 import { getDb } from '../server/vercel/db.js';
+import whatsappHandler from '../server/whatsapp/handler.js';
 import { getScopedTenantId, requireAuth } from '../server/vercel/auth.js';
 import {
   consumeRateLimit,
@@ -26,6 +27,9 @@ const MAX_PDF_BYTES = 3 * 1024 * 1024;
 
 export default async function handler(req: any, res: any) {
   const resource = String(req.query?.handler || '');
+  if (resource === 'whatsapp' || resource === 'whatsapp-contacts') {
+    return whatsappHandler(req, res);
+  }
   if (resource !== 'export') {
     return res.status(404).json({ success: false, error: 'Communications resource not found' });
   }
