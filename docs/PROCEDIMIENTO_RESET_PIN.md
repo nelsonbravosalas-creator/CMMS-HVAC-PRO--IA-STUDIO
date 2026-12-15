@@ -37,6 +37,17 @@ Requisitos: correo real (no `@cmms.local`) y PIN de 6 dígitos.
 
 ### B.1 — Desde la máquina del responsable (sin login)
 
+**Verificación previa obligatoria.** `db:bootstrap` ejecuta `resetApplicationData`
+(TRUNCATE de todas las tablas operacionales) si la base no tiene registrada la
+migración `2026-07-24-fresh-start-v1`, y borra informes sin OS si falta
+`2026-08-05-order-reports-v1`. En el SQL Editor de Neon (producción):
+
+```sql
+SELECT id FROM cmms_one_shot_migrations ORDER BY id;
+```
+
+Deben aparecer **ambos** IDs. Si falta cualquiera, **no continuar**.
+
 Ejecutar desde la raíz del repo, en una terminal propia. Los valores se escriben
 en la terminal; no se guardan en archivos versionados.
 
