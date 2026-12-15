@@ -396,11 +396,30 @@ Archivos con el menú Compartir del sistema.
   el emisor del permiso va como un handler más dentro de una función existente.
 - Sin conexión, la subida queda en cola y se reintenta como el resto de la sincronización.
 
-**Por verificar antes de construir**
-- Si Vercel Blob permite archivos **privados** en este proyecto. Los informes de clientes no deberían quedar en
-  direcciones públicas aunque sean difíciles de adivinar. Si no, el servidor entrega los PDF con un enlace firmado.
-- Cuota y costo de Vercel Blob en el plan Hobby.
-- Hay que crear el almacén en Vercel y su variable `BLOB_READ_WRITE_TOKEN`; eso lo aprueba el propietario.
+**Verificación de Vercel Blob (fase A0, 2026-12-15)**
+
+Fuente: documentación oficial de Vercel consultada con el conector de Vercel (búsqueda de documentación).
+
+| Punto | Resultado |
+|-------|-----------|
+| ¿Admite archivos privados? | **Sí.** El almacén se crea con acceso `private` (`vercel blob create-store <nombre> --access private`). Los archivos privados solo se leen con credencial; la documentación indica servirlos desde una ruta propia que verifique la sesión, con `Cache-Control: private, no-cache`, sin cachearlos en la CDN |
+| ¿Cómo sube el navegador? | Con `handleUpload` de `@vercel/blob/client` en el servidor: autentica al usuario en `onBeforeGenerateToken`, limita tipos (`application/pdf`, `image/jpeg`) y registra el archivo en `onUploadCompleted`. **Requiere el token estático `BLOB_READ_WRITE_TOKEN`**; con credenciales OIDC hay que usar `handleUploadPresigned` |
+| ¿Cómo se conecta al proyecto? | Al conectar un almacén, Vercel agrega por defecto credenciales OIDC **sin** token estático; para `handleUpload` hay que pedir el token (`--add-rw-token`) |
+| Borrado automático | Opción `ttl-days` de 1 a 730 días (cada 60 días de vigencia cuenta como una operación avanzada). Sirve para la política de retención pendiente (S4) |
+| Cuota y costo en Hobby | **No verificado.** La página de precios no es accesible desde esta sesión (red restringida) y la búsqueda de documentación no devolvió cifras. Revisarlo en el panel de Vercel (Storage → Blob → Usage) antes de producción |
+| ¿El conector de Vercel ve este proyecto? | **No.** Con el equipo «D LOS CABROS's projects» el conector solo lista el proyecto `informes-nbyb`; `cmms-hvac-pro-ia-studio` no aparece. No se puede crear ni conectar el almacén desde aquí: lo hace el propietario en el panel o amplía el acceso del conector |
+
+**Consecuencias para el diseño**
+- Almacén **privado**. La descarga de PDF y evidencia pasa por un handler propio dentro de una función existente, que
+  verifica la sesión y que el usuario pertenezca al cliente (y a la obra, en la ITO).
+- Un PDF descargado a través de la función no debe superar el límite de respuesta de las funciones; con el tope de 3 MB
+  ya usado para PDF hay margen.
+- Variables nuevas: `BLOB_READ_WRITE_TOKEN` (y las de OIDC que agrega Vercel al conectar).
+
+**Pasos del propietario para cerrar A0**
+1. En Vercel, proyecto `cmms-hvac-pro-ia-studio` → Storage → crear un almacén Blob con acceso **Private**.
+2. Conectarlo a Production y Preview, con token de lectura y escritura.
+3. Revisar en Usage la cuota incluida y el costo excedente del plan.
 
 ### 13.7 Fases ajustadas
 
@@ -420,4 +439,5 @@ Archivos con el menú Compartir del sistema.
 | Pérdida del teléfono antes de generar el PDF | Aviso de «fotos sin PDF» en el panel; exportar copia de seguridad |
 | El navegador borra datos por falta de espacio | Almacenamiento persistente; aviso de espacio disponible (`navigator.storage.estimate()`) |
 | Otro usuario no ve las fotos de un informe salvo en el PDF | Comportamiento aceptado por la decisión; la excepción ITO cubre el trabajo entre varias personas |
-| Fotos en direcciones públicas de Vercel Blob | Verificación en A0; enlaces firmados si el almacén no es privado |
+| Acceso indebido a PDF o evidencia | Almacén privado; descarga solo por un handler que verifica sesión, cliente y obra |
+| Costo de Vercel Blob | Cuota sin verificar; revisar en el panel antes de producción |
